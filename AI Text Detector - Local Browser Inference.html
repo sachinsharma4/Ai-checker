@@ -1,0 +1,1052 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>VeriScan AI — Local AI Text Detector</title>
+  
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: { sans: ['Inter', 'system-ui', 'sans-serif'] },
+          colors: {
+            brand: { 50: '#eef2ff', 500: '#6366f1', 600: '#4f46e5', 700: '#4338ca' }
+          }
+        }
+      }
+    }
+  </script>
+  
+  <!-- Inter Font -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  
+  <!-- Lucide Icons -->
+  <script src="https://unpkg.com/lucide@latest"></script>
+  
+  <!-- Mammoth.js for DOCX parsing -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.8.0/mammoth.browser.min.js"></script>
+  
+  <!-- jsPDF for PDF Export -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+
+  <style>
+    /* Smooth custom scrollbars */
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.3); border-radius: 9999px; }
+    ::-webkit-scrollbar-thumb:hover { background: rgba(148, 163, 184, 0.5); }
+
+    /* Highlight segment animations */
+    @keyframes chunkFadeIn {
+      from { opacity: 0; transform: translateY(4px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .chunk-segment {
+      animation: chunkFadeIn 0.25s ease-out forwards;
+      transition: all 0.15s ease;
+    }
+    .chunk-segment:hover, .chunk-segment.active-chunk {
+      filter: brightness(1.1);
+      box-shadow: 0 0 0 2px rgba(255,255,255,0.4);
+    }
+
+    /* Drawer transition */
+    #drawer {
+      transition: transform 0.28s cubic-bezier(0.4, 0, 0.2, 1);
+    }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 font-sans antialiased min-h-screen flex flex-col overflow-x-hidden">
+
+  <!-- Drawer Backdrop -->
+  <div id="drawer-backdrop" class="fixed inset-0 bg-black/50 backdrop-blur-sm z-40 hidden transition-opacity"></div>
+
+  <!-- Left Slide-Out Drawer (Projects & Model Cache) -->
+  <aside id="drawer" class="fixed top-0 left-0 h-full w-80 max-w-[85vw] bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 z-50 transform -translate-x-full flex flex-col shadow-2xl">
+    <!-- Drawer Header -->
+    <div class="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+      <div class="flex items-center gap-2.5">
+        <div class="w-8 h-8 rounded-lg bg-brand-600 flex items-center justify-center text-white">
+          <i data-lucide="shield-check" class="w-5 h-5"></i>
+        </div>
+        <div>
+          <h2 class="font-bold text-sm leading-tight">VeriScan AI</h2>
+          <p class="text-[11px] text-slate-500 dark:text-slate-400">Saved Projects</p>
+        </div>
+      </div>
+      <button id="close-drawer-btn" class="p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 min-w-[44px] min-h-[44px] flex items-center justify-center" aria-label="Close drawer">
+        <i data-lucide="x" class="w-5 h-5"></i>
+      </button>
+    </div>
+
+    <!-- New Project & Search -->
+    <div class="p-3 space-y-2 border-b border-slate-200 dark:border-slate-800">
+      <button id="new-project-btn" class="w-full py-2.5 px-3 rounded-xl bg-brand-600 hover:bg-brand-700 text-white font-medium text-sm flex items-center justify-center gap-2 transition min-h-[44px]">
+        <i data-lucide="plus" class="w-4 h-4"></i> New Analysis
+      </button>
+      <div class="relative">
+        <i data-lucide="search" class="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"></i>
+        <input id="project-search" type="text" placeholder="Search projects..." class="w-full pl-9 pr-3 py-2 text-sm rounded-lg bg-slate-100 dark:bg-slate-800 border border-transparent focus:border-brand-500 focus:outline-none" />
+      </div>
+    </div>
+
+    <!-- Projects List -->
+    <div id="projects-list" class="flex-1 overflow-y-auto p-3 space-y-2">
+      <!-- Populated dynamically from IndexedDB -->
+    </div>
+
+    <!-- Model Cache Section in Drawer Footer -->
+    <div class="p-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/80 space-y-2">
+      <div class="flex items-center justify-between">
+        <span class="text-xs font-semibold text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
+          <i data-lucide="database" class="w-3.5 h-3.5"></i> Model Cache
+        </span>
+        <span id="cache-status-badge" class="text-[11px] px-2 py-0.5 rounded-full bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400">Checking...</span>
+      </div>
+      <div class="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+        ONNX weights stored in IndexedDB (<code class="text-[10px]">ai_detector_model_cache</code>).
+      </div>
+      <button id="clear-cache-btn" class="w-full py-2 px-3 rounded-lg border border-red-200 dark:border-red-900/50 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 text-xs font-medium flex items-center justify-center gap-1.5 min-h-[40px]">
+        <i data-lucide="trash-2" class="w-3.5 h-3.5"></i> Clear Model Cache
+      </button>
+    </div>
+  </aside>
+
+  <!-- Sticky Top Header -->
+  <header class="sticky top-0 z-30 bg-white/85 dark:bg-slate-950/85 backdrop-blur-md border-b border-slate-200 dark:border-slate-800">
+    <div class="max-w-5xl mx-auto px-3 sm:px-6 h-14 flex items-center justify-between gap-2">
+      <div class="flex items-center gap-2 min-w-0">
+        <button id="open-drawer-btn" class="p-2 -ml-1 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 min-w-[44px] min-h-[44px] flex items-center justify-center" aria-label="Open projects drawer">
+          <i data-lucide="menu" class="w-5 h-5"></i>
+        </button>
+        <div class="min-w-0">
+          <input id="project-title-input" type="text" value="Untitled Analysis" class="bg-transparent font-semibold text-sm sm:text-base truncate w-full max-w-[180px] sm:max-w-[300px] focus:outline-none focus:ring-1 focus:ring-brand-500 rounded px-1" />
+        </div>
+      </div>
+
+      <div class="flex items-center gap-1.5 sm:gap-2">
+        <!-- Simulation / Local Inference Toggle -->
+        <label class="hidden sm:flex items-center gap-1.5 text-xs bg-slate-100 dark:bg-slate-800 px-2.5 py-1.5 rounded-lg cursor-pointer" title="Toggle demo simulation if ONNX model download is blocked by network/CORS">
+          <input id="sim-mode-toggle" type="checkbox" class="rounded accent-brand-600" />
+          <span>Demo Sim</span>
+        </label>
+
+        <!-- Theme Toggle -->
+        <button id="theme-toggle-btn" class="p-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 min-w-[44px] min-h-[44px] flex items-center justify-center" aria-label="Toggle theme">
+          <i data-lucide="sun" class="w-4 h-4 hidden dark:block"></i>
+          <i data-lucide="moon" class="w-4 h-4 block dark:hidden"></i>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Content -->
+  <main class="flex-1 max-w-5xl w-full mx-auto px-3 sm:px-6 py-4 sm:py-6 space-y-4 pb-24">
+
+    <!-- Model Status Banner -->
+    <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div class="flex items-start sm:items-center gap-3">
+        <div id="model-status-dot" class="w-2.5 h-2.5 rounded-full bg-amber-500 mt-1.5 sm:mt-0 shrink-0"></div>
+        <div class="text-xs sm:text-sm">
+          <div class="font-medium flex flex-wrap items-center gap-2">
+            <span id="model-status-text">Models ready (lazy-loaded on first scan)</span>
+            <span class="text-[11px] px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-mono">Tier 1: tmr-ai-text-detector</span>
+          </div>
+          <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+            Runs 100% locally via Transformers.js. If CORS/network blocks download, Demo Simulation mode activates automatically or via toggle.
+          </p>
+        </div>
+      </div>
+      <div class="flex sm:hidden items-center gap-2">
+        <label class="flex items-center gap-1.5 text-xs bg-slate-100 dark:bg-slate-800 px-3 py-1.5 rounded-lg cursor-pointer">
+          <input id="sim-mode-toggle-mobile" type="checkbox" class="rounded accent-brand-600" />
+          <span>Demo Sim Mode</span>
+        </label>
+      </div>
+    </div>
+
+    <!-- Input Card (Raw Text & File Upload) -->
+    <section class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-sm">
+      <!-- Tabs -->
+      <div class="flex border-b border-slate-200 dark:border-slate-800">
+        <button id="tab-raw" class="flex-1 py-3 px-4 text-sm font-medium border-b-2 border-brand-600 text-brand-600 dark:text-brand-400 flex items-center justify-center gap-2 min-h-[44px]">
+          <i data-lucide="file-text" class="w-4 h-4"></i> Raw Text
+        </button>
+        <button id="tab-upload" class="flex-1 py-3 px-4 text-sm font-medium border-b-2 border-transparent text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 flex items-center justify-center gap-2 min-h-[44px]">
+          <i data-lucide="upload" class="w-4 h-4"></i> Upload PDF / DOCX
+        </button>
+      </div>
+
+      <!-- Tab: Raw Text -->
+      <div id="panel-raw" class="p-3 sm:p-4 space-y-3">
+        <div class="relative">
+          <textarea id="raw-text-input" rows="6" placeholder="Paste or type text here to analyze for AI-generated content..." class="w-full p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 focus:border-brand-500 focus:outline-none text-sm leading-relaxed resize-y"></textarea>
+          <button id="copy-raw-btn" class="absolute top-2 right-2 p-2 rounded-lg bg-white/90 dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-brand-600 shadow-sm min-w-[36px] min-h-[36px] flex items-center justify-center" title="Copy raw text">
+            <i data-lucide="copy" class="w-4 h-4"></i>
+          </button>
+        </div>
+
+        <!-- Controls Row -->
+        <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+          <div class="flex items-center gap-3">
+            <span id="char-word-count">0 words • 0 chars</span>
+            <label class="flex items-center gap-1.5">
+              <span>Chunk:</span>
+              <select id="chunk-size-select" class="bg-slate-100 dark:bg-slate-800 rounded px-1.5 py-1 text-slate-700 dark:text-slate-200 focus:outline-none">
+                <option value="1">1 sentence</option>
+                <option value="2" selected>2 sentences</option>
+                <option value="4">4 sentences</option>
+              </select>
+            </label>
+          </div>
+          <button id="load-sample-btn" class="text-brand-600 dark:text-brand-400 hover:underline font-medium">Load Sample Text</button>
+        </div>
+      </div>
+
+      <!-- Tab: File Upload -->
+      <div id="panel-upload" class="p-4 sm:p-6 hidden">
+        <label id="drop-zone" class="flex flex-col items-center justify-center border-2 border-dashed border-slate-300 dark:border-slate-700 rounded-2xl p-6 sm:p-8 cursor-pointer hover:border-brand-500 hover:bg-brand-50/30 dark:hover:bg-brand-950/20 transition text-center">
+          <div class="w-12 h-12 rounded-2xl bg-brand-100 dark:bg-brand-900/40 text-brand-600 dark:text-brand-400 flex items-center justify-center mb-3">
+            <i data-lucide="file-up" class="w-6 h-6"></i>
+          </div>
+          <p class="font-medium text-sm">Tap to upload or drag & drop</p>
+          <p class="text-xs text-slate-500 dark:text-slate-400 mt-1">Supports <strong>.pdf</strong> (MuPDF), <strong>.docx</strong> (Mammoth.js), and <strong>.txt</strong></p>
+          <input id="file-input" type="file" accept=".pdf,.docx,.txt" class="hidden" />
+        </label>
+        <div id="file-parse-status" class="mt-3 text-xs text-center text-slate-500 dark:text-slate-400 hidden"></div>
+      </div>
+
+      <!-- Action Buttons Bar -->
+      <div class="px-3 sm:px-4 py-3 bg-slate-50 dark:bg-slate-900/60 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center gap-2">
+        <button id="run-tier1-btn" class="flex-1 sm:flex-none px-4 py-2.5 rounded-xl bg-brand-600 hover:bg-brand-700 text-white font-semibold text-sm flex items-center justify-center gap-2 transition min-h-[44px] shadow-sm">
+          <i data-lucide="sparkles" class="w-4 h-4"></i> Analyze (Tier 1)
+        </button>
+        <button id="run-tier2-btn" class="flex-1 sm:flex-none px-4 py-2.5 rounded-xl bg-slate-800 dark:bg-slate-700 hover:bg-slate-700 dark:hover:bg-slate-600 text-white font-semibold text-sm flex items-center justify-center gap-2 transition min-h-[44px] disabled:opacity-40" disabled>
+          <i data-lucide="microscope" class="w-4 h-4"></i> Run Tier 2 Deep Scan
+        </button>
+      </div>
+    </section>
+
+    <!-- Streaming Progress Bar & Buffer Controls -->
+    <section id="progress-panel" class="hidden bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-2.5 shadow-sm">
+      <div class="flex items-center justify-between text-xs sm:text-sm">
+        <div class="flex items-center gap-2 font-medium">
+          <i data-lucide="loader-2" id="progress-spinner" class="w-4 h-4 animate-spin text-brand-500"></i>
+          <span id="progress-label">Processing chunks...</span>
+        </div>
+        <span id="progress-counter" class="font-mono text-xs text-slate-500">0 / 0</span>
+      </div>
+      <div class="w-full h-2 bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden">
+        <div id="progress-bar-fill" class="h-full bg-brand-600 transition-all duration-200" style="width: 0%"></div>
+      </div>
+      <div class="flex items-center justify-end gap-2">
+        <button id="pause-resume-btn" class="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-medium min-h-[36px] flex items-center gap-1.5">
+          <i data-lucide="pause" class="w-3.5 h-3.5"></i> Pause
+        </button>
+        <button id="stop-stream-btn" class="px-3 py-1.5 rounded-lg bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400 hover:bg-red-100 text-xs font-medium min-h-[36px] flex items-center gap-1.5">
+          <i data-lucide="square" class="w-3.5 h-3.5"></i> Stop
+        </button>
+      </div>
+    </section>
+
+    <!-- Results & Color-Coded Rendering Section -->
+    <section id="results-section" class="hidden bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-sm">
+      <!-- Summary Header -->
+      <div class="p-4 border-b border-slate-200 dark:border-slate-800 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 class="font-semibold text-sm sm:text-base flex items-center gap-2">
+              Analysis Results
+              <span id="tier-badge" class="text-[11px] px-2 py-0.5 rounded-full bg-brand-100 dark:bg-brand-900/50 text-brand-700 dark:text-brand-300 font-medium">Tier 1</span>
+            </h3>
+            <p class="text-xs text-slate-500 dark:text-slate-400">Tap any highlighted sentence to inspect exact AI probability.</p>
+          </div>
+          <div class="flex items-center gap-3">
+            <div class="text-right">
+              <div class="text-[11px] uppercase tracking-wider text-slate-500">Overall AI Score</div>
+              <div id="overall-score-value" class="text-2xl font-bold text-slate-900 dark:text-white">--%</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Legend & Distribution Bar -->
+        <div class="space-y-2">
+          <div class="w-full h-2.5 rounded-full overflow-hidden flex bg-slate-200 dark:bg-slate-800">
+            <div id="dist-red" class="h-full bg-red-500 transition-all" style="width: 0%"></div>
+            <div id="dist-yellow" class="h-full bg-amber-400 transition-all" style="width: 0%"></div>
+            <div id="dist-blue" class="h-full bg-blue-500 transition-all" style="width: 0%"></div>
+          </div>
+          <div class="flex flex-wrap items-center gap-3 text-xs">
+            <span class="flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-red-500"></span> ≥90% AI Match</span>
+            <span class="flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-amber-400"></span> 70–89% Match</span>
+            <span class="flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-blue-500"></span> Human / Low (&lt;70%)</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Highlighted Text Output -->
+      <div id="highlighted-output" class="p-4 sm:p-6 text-sm sm:text-base leading-relaxed whitespace-pre-wrap select-text">
+        <!-- Streamed chunks appear here -->
+      </div>
+
+      <!-- Export & Copy Footer -->
+      <div class="px-4 py-3 bg-slate-50 dark:bg-slate-900/60 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-end gap-2">
+        <button id="copy-results-btn" class="px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-sm font-medium flex items-center gap-2 min-h-[44px]">
+          <i data-lucide="copy" class="w-4 h-4"></i> Copy Report
+        </button>
+        <button id="export-pdf-btn" class="px-4 py-2 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:opacity-90 text-sm font-medium flex items-center gap-2 min-h-[44px]">
+          <i data-lucide="download" class="w-4 h-4"></i> Export PDF
+        </button>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- Chunk Inspector Popover (Bottom Sheet on Mobile) -->
+  <div id="chunk-popover" class="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 w-[92vw] max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl p-4 hidden">
+    <div class="flex items-start justify-between gap-2 mb-2">
+      <div class="flex items-center gap-2">
+        <span id="popover-badge" class="text-xs font-bold px-2 py-0.5 rounded-full">--% AI</span>
+        <span id="popover-label" class="text-xs text-slate-500">Chunk #1</span>
+      </div>
+      <button id="close-popover-btn" class="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800">
+        <i data-lucide="x" class="w-4 h-4"></i>
+      </button>
+    </div>
+    <p id="popover-text" class="text-xs text-slate-600 dark:text-slate-300 line-clamp-3 mb-2"></p>
+    <div class="grid grid-cols-2 gap-2 text-xs bg-slate-50 dark:bg-slate-950 p-2 rounded-xl">
+      <div>
+        <span class="text-slate-400 block">Tier 1 (TMR)</span>
+        <span id="popover-t1" class="font-semibold">--</span>
+      </div>
+      <div>
+        <span class="text-slate-400 block">Tier 2 (Deep Scan)</span>
+        <span id="popover-t2" class="font-semibold">--</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="fixed top-16 right-4 z-50 px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-sm font-medium shadow-lg flex items-center gap-2 opacity-0 pointer-events-none transition-all duration-200 translate-y-[-8px]">
+    <i data-lucide="check-circle-2" class="w-4 h-4 text-emerald-400 dark:text-emerald-600"></i>
+    <span id="toast-msg">Copied!</span>
+  </div>
+
+  <!-- Application Logic (ES Module) -->
+  <script type="module">
+    // ---------------------------------------------------------
+    // 1. Constants & State
+    // ---------------------------------------------------------
+    const MODEL_TIER1 = 'onnx-community/tmr-ai-text-detector-ONNX';
+    const MODEL_TIER2 = 'anusreevjn/ai-detector-onnx';
+    const PROJECTS_DB_NAME = 'ai_detector_projects';
+    const MODEL_CACHE_DB_NAME = 'ai_detector_model_cache';
+
+    const SAMPLE_TEXT = `Artificial intelligence has rapidly transformed modern software development by enabling developers to automate repetitive tasks and generate complex architectures. Furthermore, the integration of large language models into browser environments allows for privacy-preserving local inference without transmitting sensitive data to external servers.
+
+However, I still remember debugging my very first HTML page on a rainy Tuesday night in college, spilling cold coffee all over my keyboard because I forgot to close a single div tag. Those messy, frustrating moments teach you far more than any polished tutorial ever could.
+
+In conclusion, while algorithmic systems offer unprecedented efficiency and scalability, human creativity and lived experience remain irreplaceable pillars of meaningful innovation.`;
+
+    let state = {
+      currentProjectId: null,
+      title: 'Untitled Analysis',
+      rawText: '',
+      chunks: [], // { text, t1Score, t2Score, activeScore }
+      overallScore: null,
+      isStreaming: false,
+      isPaused: false,
+      shouldStop: false,
+      tier1Pipeline: null,
+      tier2Pipeline: null,
+      simMode: false
+    };
+
+    // Initialize Lucide icons
+    lucide.createIcons();
+
+    // ---------------------------------------------------------
+    // 2. IndexedDB Helpers (Projects + Custom Model Cache)
+    // ---------------------------------------------------------
+    function openDB(name, storeName, keyPath = 'id') {
+      return new Promise((resolve, reject) => {
+        const req = indexedDB.open(name, 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(storeName)) {
+            db.createObjectStore(storeName, { keyPath });
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+    }
+
+    // Projects CRUD
+    async function saveProjectToDB(project) {
+      const db = await openDB(PROJECTS_DB_NAME, 'projects', 'id');
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction('projects', 'readwrite');
+        tx.objectStore('projects').put(project);
+        tx.oncomplete = () => resolve(project);
+        tx.onerror = () => reject(tx.error);
+      });
+    }
+
+    async function getAllProjectsFromDB() {
+      const db = await openDB(PROJECTS_DB_NAME, 'projects', 'id');
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction('projects', 'readonly');
+        const req = tx.objectStore('projects').getAll();
+        req.onsuccess = () => {
+          const sorted = (req.result || []).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+          resolve(sorted);
+        };
+        req.onerror = () => reject(req.error);
+      });
+    }
+
+    async function deleteProjectFromDB(id) {
+      const db = await openDB(PROJECTS_DB_NAME, 'projects', 'id');
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction('projects', 'readwrite');
+        tx.objectStore('projects').delete(id);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    }
+
+    // Custom Cache Adapter for Transformers.js backed by IndexedDB
+    const indexedDBCache = {
+      async match(request) {
+        const key = typeof request === 'string' ? request : request.url;
+        const db = await openDB(MODEL_CACHE_DB_NAME, 'files', 'url');
+        return new Promise((resolve) => {
+          const tx = db.transaction('files', 'readonly');
+          const req = tx.objectStore('files').get(key);
+          req.onsuccess = () => {
+            if (req.result && req.result.body) {
+              resolve(new Response(req.result.body, { headers: req.result.headers || {} }));
+            } else {
+              resolve(undefined);
+            }
+          };
+          req.onerror = () => resolve(undefined);
+        });
+      },
+      async put(request, response) {
+        const key = typeof request === 'string' ? request : request.url;
+        const clone = response.clone();
+        const body = await clone.arrayBuffer();
+        const headers = {};
+        clone.headers.forEach((v, k) => { headers[k] = v; });
+        const db = await openDB(MODEL_CACHE_DB_NAME, 'files', 'url');
+        return new Promise((resolve) => {
+          const tx = db.transaction('files', 'readwrite');
+          tx.objectStore('files').put({ url: key, body, headers, savedAt: Date.now() });
+          tx.oncomplete = () => {
+            updateCacheBadge();
+            resolve();
+          };
+          tx.onerror = () => resolve();
+        });
+      }
+    };
+
+    async function updateCacheBadge() {
+      try {
+        const db = await openDB(MODEL_CACHE_DB_NAME, 'files', 'url');
+        const tx = db.transaction('files', 'readonly');
+        const req = tx.objectStore('files').count();
+        req.onsuccess = () => {
+          const badge = document.getElementById('cache-status-badge');
+          if (req.result > 0) {
+            badge.textContent = `Cached (${req.result} files)`;
+            badge.className = 'text-[11px] px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300';
+          } else {
+            badge.textContent = 'Not Cached';
+            badge.className = 'text-[11px] px-2 py-0.5 rounded-full bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400';
+          }
+        };
+      } catch (e) {
+        console.warn('Cache check error:', e);
+      }
+    }
+
+    async function clearModelCache() {
+      const db = await openDB(MODEL_CACHE_DB_NAME, 'files', 'url');
+      const tx = db.transaction('files', 'readwrite');
+      tx.objectStore('files').clear();
+      tx.oncomplete = () => {
+        state.tier1Pipeline = null;
+        state.tier2Pipeline = null;
+        updateCacheBadge();
+        showToast('Model cache cleared from IndexedDB');
+      };
+    }
+
+    // ---------------------------------------------------------
+    // 3. Transformers.js Lazy Loader
+    // ---------------------------------------------------------
+    let transformersModule = null;
+    async function loadTransformers() {
+      if (!transformersModule) {
+        transformersModule = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3');
+        transformersModule.env.allowLocalModels = false;
+        transformersModule.env.useCustomCache = true;
+        transformersModule.env.customCache = indexedDBCache;
+      }
+      return transformersModule;
+    }
+
+    async function getPipeline(tier) {
+      const modelId = tier === 1 ? MODEL_TIER1 : MODEL_TIER2;
+      if (tier === 1 && state.tier1Pipeline) return state.tier1Pipeline;
+      if (tier === 2 && state.tier2Pipeline) return state.tier2Pipeline;
+
+      setModelStatus('loading', `Loading Tier ${tier} model (${modelId.split('/')[1]})...`);
+      const { pipeline } = await loadTransformers();
+      const pipe = await pipeline('text-classification', modelId, {
+        device: 'wasm'
+      });
+
+      if (tier === 1) state.tier1Pipeline = pipe;
+      else state.tier2Pipeline = pipe;
+
+      setModelStatus('ready', `Tier ${tier} model loaded & cached`);
+      return pipe;
+    }
+
+    function setModelStatus(type, msg) {
+      const dot = document.getElementById('model-status-dot');
+      const text = document.getElementById('model-status-text');
+      text.textContent = msg;
+      dot.className = 'w-2.5 h-2.5 rounded-full mt-1.5 sm:mt-0 shrink-0 ' +
+        (type === 'ready' ? 'bg-emerald-500' : type === 'loading' ? 'bg-brand-500 animate-pulse' : 'bg-amber-500');
+    }
+
+    // Heuristic simulation fallback when CORS/network prevents downloading ONNX weights
+    function simulateScore(text, tier = 1) {
+      const aiKeywords = /\b(furthermore|moreover|conclusion|artificial intelligence|scalability|unprecedented|transform|integration|paradigm|utilize|leverage|efficient|comprehensive|landscape|tapestry)\b/gi;
+      const humanMarkers = /\b(remember|coffee|spilled|messy|tuesday|actually|honestly|weird|oops|frustrating|I |my )\b/gi;
+      const aiHits = (text.match(aiKeywords) || []).length;
+      const humanHits = (text.match(humanMarkers) || []).length;
+
+      let base = 42 + aiHits * 22 - humanHits * 28;
+      if (text.length > 140 && !text.includes('!')) base += 12;
+      if (tier === 2) base += (Math.random() * 10 - 5);
+      return Math.max(0, Math.min(99, Math.round(base))) / 100;
+    }
+
+    function extractAIProbability(result) {
+      // Handle different label conventions (e.g., AI / LABEL_1 / Fake vs Human / LABEL_0 / Real)
+      const item = Array.isArray(result) ? result[0] : result;
+      if (!item) return 0;
+      const label = String(item.label || '').toLowerCase();
+      const score = Number(item.score || 0);
+      if (label.includes('human') || label.includes('real') || label === 'label_0') {
+        return Math.max(0, Math.min(1, 1 - score));
+      }
+      return Math.max(0, Math.min(1, score));
+    }
+
+    // ---------------------------------------------------------
+    // 4. Chunking & Streaming Async Buffer Queue
+    // ---------------------------------------------------------
+    function chunkText(text, sentencesPerChunk = 2) {
+      const rawSentences = text.match(/[^.!?]+[.!?]+(?:\s+|$)|[^.!?]+$/g) || [text];
+      const cleaned = rawSentences.map(s => s.trim()).filter(Boolean);
+      const chunks = [];
+      for (let i = 0; i < cleaned.length; i += sentencesPerChunk) {
+        chunks.push(cleaned.slice(i, i + sentencesPerChunk).join(' '));
+      }
+      return chunks;
+    }
+
+    async function* streamInference(chunks, tier) {
+      let pipe = null;
+      let useSim = state.simMode;
+
+      if (!useSim) {
+        try {
+          pipe = await getPipeline(tier);
+        } catch (err) {
+          console.warn('Model load failed, falling back to Demo Simulation:', err);
+          useSim = true;
+          state.simMode = true;
+          syncSimToggles(true);
+          setModelStatus('fallback', `Network/CORS fallback: Demo Sim active`);
+          showToast('Model blocked by network/CORS — switched to Demo Sim');
+        }
+      }
+
+      for (let i = 0; i < chunks.length; i++) {
+        // Respect Pause / Stop
+        while (state.isPaused && !state.shouldStop) {
+          await new Promise(r => setTimeout(r, 150));
+        }
+        if (state.shouldStop) break;
+
+        let score;
+        if (useSim) {
+          await new Promise(r => setTimeout(r, 180)); // Smooth streaming feel
+          score = simulateScore(chunks[i], tier);
+        } else {
+          const out = await pipe(chunks[i], { truncation: true });
+          score = extractAIProbability(out);
+        }
+
+        yield { index: i, score };
+      }
+    }
+
+    async function runAnalysis(tier = 1) {
+      const text = document.getElementById('raw-text-input').value.trim();
+      if (!text) {
+        showToast('Please enter or upload some text first');
+        return;
+      }
+
+      if (state.isStreaming) return;
+      state.isStreaming = true;
+      state.isPaused = false;
+      state.shouldStop = false;
+
+      const sentencesPerChunk = Number(document.getElementById('chunk-size-select').value);
+      if (tier === 1 || state.chunks.length === 0) {
+        const textChunks = chunkText(text, sentencesPerChunk);
+        state.chunks = textChunks.map(t => ({ text: t, t1Score: null, t2Score: null, activeScore: null }));
+        state.rawText = text;
+        document.getElementById('highlighted-output').innerHTML = '';
+      }
+
+      document.getElementById('results-section').classList.remove('hidden');
+      document.getElementById('progress-panel').classList.remove('hidden');
+      document.getElementById('tier-badge').textContent = tier === 1 ? 'Tier 1 (TMR)' : 'Tier 2 (Deep Scan)';
+      document.getElementById('progress-label').textContent = tier === 1 ? 'Streaming Tier 1 analysis...' : 'Running Tier 2 Deep Scan...';
+      document.getElementById('run-tier1-btn').disabled = true;
+      document.getElementById('run-tier2-btn').disabled = true;
+
+      const total = state.chunks.length;
+      const chunkTexts = state.chunks.map(c => c.text);
+
+      for await (const { index, score } of streamInference(chunkTexts, tier)) {
+        if (tier === 1) {
+          state.chunks[index].t1Score = score;
+          state.chunks[index].activeScore = score;
+        } else {
+          state.chunks[index].t2Score = score;
+          // Blend or prioritize Tier 2
+          state.chunks[index].activeScore = score;
+        }
+
+        renderChunkSegment(index);
+        updateStats();
+
+        const pct = Math.round(((index + 1) / total) * 100);
+        document.getElementById('progress-bar-fill').style.width = `${pct}%`;
+        document.getElementById('progress-counter').textContent = `${index + 1} / ${total}`;
+      }
+
+      state.isStreaming = false;
+      document.getElementById('progress-panel').classList.add('hidden');
+      document.getElementById('run-tier1-btn').disabled = false;
+      document.getElementById('run-tier2-btn').disabled = false;
+
+      // Auto-save to IndexedDB
+      await autoSaveProject();
+      showToast(state.shouldStop ? 'Analysis stopped' : `Tier ${tier} scan complete & saved`);
+    }
+
+    // ---------------------------------------------------------
+    // 5. Color-Coded Rendering & Popover
+    // ---------------------------------------------------------
+    function getScoreColors(score) {
+      const pct = Math.round(score * 100);
+      if (pct >= 90) {
+        return {
+          bg: 'bg-red-500/20 dark:bg-red-500/30 text-red-950 dark:text-red-100 border-b-2 border-red-500',
+          badge: 'bg-red-500 text-white'
+        };
+      } else if (pct >= 70) {
+        return {
+          bg: 'bg-amber-400/25 dark:bg-amber-400/30 text-amber-950 dark:text-amber-100 border-b-2 border-amber-400',
+          badge: 'bg-amber-400 text-slate-900'
+        };
+      } else {
+        return {
+          bg: 'bg-blue-500/15 dark:bg-blue-500/25 text-blue-950 dark:text-blue-100 border-b-2 border-blue-500',
+          badge: 'bg-blue-500 text-white'
+        };
+      }
+    }
+
+    function renderChunkSegment(index) {
+      const container = document.getElementById('highlighted-output');
+      const chunk = state.chunks[index];
+      const colors = getScoreColors(chunk.activeScore ?? 0);
+
+      let span = document.getElementById(`chunk-span-${index}`);
+      if (!span) {
+        span = document.createElement('span');
+        span.id = `chunk-span-${index}`;
+        span.addEventListener('click', () => openChunkPopover(index));
+        container.appendChild(span);
+        container.appendChild(document.createTextNode(' '));
+      }
+      span.className = `chunk-segment cursor-pointer rounded px-1 py-0.5 ${colors.bg}`;
+      span.textContent = chunk.text;
+    }
+
+    function renderAllChunks() {
+      const container = document.getElementById('highlighted-output');
+      container.innerHTML = '';
+      state.chunks.forEach((_, idx) => renderChunkSegment(idx));
+      updateStats();
+    }
+
+    function updateStats() {
+      const scored = state.chunks.filter(c => c.activeScore !== null);
+      if (!scored.length) return;
+
+      const avg = scored.reduce((acc, c) => acc + c.activeScore, 0) / scored.length;
+      state.overallScore = Math.round(avg * 100);
+      document.getElementById('overall-score-value').textContent = `${state.overallScore}%`;
+
+      const red = scored.filter(c => c.activeScore >= 0.9).length;
+      const yellow = scored.filter(c => c.activeScore >= 0.7 && c.activeScore < 0.9).length;
+      const blue = scored.length - red - yellow;
+
+      document.getElementById('dist-red').style.width = `${(red / scored.length) * 100}%`;
+      document.getElementById('dist-yellow').style.width = `${(yellow / scored.length) * 100}%`;
+      document.getElementById('dist-blue').style.width = `${(blue / scored.length) * 100}%`;
+    }
+
+    function openChunkPopover(index) {
+      const chunk = state.chunks[index];
+      if (!chunk) return;
+      const pct = Math.round((chunk.activeScore ?? 0) * 100);
+      const colors = getScoreColors(chunk.activeScore ?? 0);
+
+      document.getElementById('popover-badge').textContent = `${pct}% AI`;
+      document.getElementById('popover-badge').className = `text-xs font-bold px-2 py-0.5 rounded-full ${colors.badge}`;
+      document.getElementById('popover-label').textContent = `Chunk #${index + 1}`;
+      document.getElementById('popover-text').textContent = chunk.text;
+      document.getElementById('popover-t1').textContent = chunk.t1Score !== null ? `${Math.round(chunk.t1Score * 100)}% AI` : '—';
+      document.getElementById('popover-t2').textContent = chunk.t2Score !== null ? `${Math.round(chunk.t2Score * 100)}% AI` : 'Not scanned';
+      document.getElementById('chunk-popover').classList.remove('hidden');
+    }
+
+    // ---------------------------------------------------------
+    // 6. File Upload Parsing (MuPDF for PDF, Mammoth for DOCX)
+    // ---------------------------------------------------------
+    async function handleFileUpload(file) {
+      if (!file) return;
+      const statusEl = document.getElementById('file-parse-status');
+      statusEl.classList.remove('hidden');
+      statusEl.textContent = `Parsing ${file.name}...`;
+
+      try {
+        let extracted = '';
+        const ext = file.name.split('.').pop().toLowerCase();
+
+        if (ext === 'txt') {
+          extracted = await file.text();
+        } else if (ext === 'docx') {
+          const arrayBuffer = await file.arrayBuffer();
+          const result = await window.mammoth.extractRawText({ arrayBuffer });
+          extracted = result.value;
+        } else if (ext === 'pdf') {
+          statusEl.textContent = 'Initializing MuPDF WASM...';
+          try {
+            const mupdf = await import('https://cdn.jsdelivr.net/npm/mupdf@1.0.0/dist/mupdf.js');
+            const buffer = await file.arrayBuffer();
+            const doc = mupdf.Document.openDocument(new Uint8Array(buffer), 'application/pdf');
+            const pageCount = doc.countPages();
+            const pagesText = [];
+            for (let i = 0; i < pageCount; i++) {
+              const page = doc.loadPage(i);
+              pagesText.push(page.toStructuredText('preserve-whitespace').asText());
+            }
+            extracted = pagesText.join('\n\n');
+          } catch (mupdfErr) {
+            console.warn('MuPDF WASM unavailable, advising fallback:', mupdfErr);
+            throw new Error('MuPDF WASM could not initialize in this browser context. Please paste text or upload .docx/.txt.');
+          }
+        } else {
+          throw new Error('Unsupported file type. Use .pdf, .docx, or .txt');
+        }
+
+        document.getElementById('raw-text-input').value = extracted.trim();
+        document.getElementById('project-title-input').value = file.name.replace(/\.[^.]+$/, '');
+        updateWordCount();
+        switchTab('raw');
+        statusEl.textContent = `Loaded ${file.name} (${extracted.trim().length} chars)`;
+        showToast(`Extracted text from ${file.name}`);
+      } catch (err) {
+        statusEl.textContent = `Error: ${err.message}`;
+        showToast(err.message);
+      }
+    }
+
+    // ---------------------------------------------------------
+    // 7. Projects Drawer Management
+    // ---------------------------------------------------------
+    async function autoSaveProject() {
+      const id = state.currentProjectId || `proj_${Date.now()}`;
+      state.currentProjectId = id;
+      const project = {
+        id,
+        title: document.getElementById('project-title-input').value.trim() || 'Untitled Analysis',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        rawText: state.rawText,
+        chunks: state.chunks,
+        overallScore: state.overallScore
+      };
+      await saveProjectToDB(project);
+      await renderProjectsList();
+    }
+
+    async function renderProjectsList(filter = '') {
+      const list = document.getElementById('projects-list');
+      const projects = await getAllProjectsFromDB();
+      const filtered = projects.filter(p => p.title.toLowerCase().includes(filter.toLowerCase()));
+
+      if (!filtered.length) {
+        list.innerHTML = `<div class="text-center text-xs text-slate-400 py-8">No saved projects yet.</div>`;
+        return;
+      }
+
+      list.innerHTML = filtered.map(p => {
+        const score = p.overallScore ?? '--';
+        const badgeColor = score >= 90 ? 'bg-red-500/20 text-red-500' : score >= 70 ? 'bg-amber-400/20 text-amber-500' : 'bg-blue-500/20 text-blue-500';
+        const isActive = p.id === state.currentProjectId ? 'ring-2 ring-brand-500 bg-brand-50/40 dark:bg-brand-950/20' : 'bg-slate-50 dark:bg-slate-800/50';
+        const date = new Date(p.updatedAt).toLocaleDateString();
+        return `
+          <div class="p-3 rounded-xl border border-slate-200 dark:border-slate-800 ${isActive} flex items-center justify-between gap-2 cursor-pointer hover:border-brand-400 transition" data-load-id="${p.id}">
+            <div class="min-w-0 flex-1">
+              <div class="font-medium text-sm truncate">${escapeHtml(p.title)}</div>
+              <div class="text-[11px] text-slate-500 flex items-center gap-2 mt-0.5">
+                <span>${date}</span>
+                <span class="px-1.5 py-0.5 rounded font-semibold ${badgeColor}">${score}% AI</span>
+              </div>
+            </div>
+            <button class="p-1.5 rounded-lg text-slate-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30" data-delete-id="${p.id}" title="Delete project">
+              <i data-lucide="trash-2" class="w-4 h-4"></i>
+            </button>
+          </div>
+        `;
+      }).join('');
+
+      lucide.createIcons();
+
+      list.querySelectorAll('[data-load-id]').forEach(el => {
+        el.addEventListener('click', async (e) => {
+          if (e.target.closest('[data-delete-id]')) return;
+          const proj = projects.find(p => p.id === el.dataset.loadId);
+          if (proj) loadProjectIntoUI(proj);
+        });
+      });
+
+      list.querySelectorAll('[data-delete-id]').forEach(btn => {
+        btn.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          await deleteProjectFromDB(btn.dataset.deleteId);
+          if (state.currentProjectId === btn.dataset.deleteId) resetNewProject();
+          await renderProjectsList(filter);
+          showToast('Project deleted');
+        });
+      });
+    }
+
+    function loadProjectIntoUI(proj) {
+      state.currentProjectId = proj.id;
+      state.title = proj.title;
+      state.rawText = proj.rawText || '';
+      state.chunks = proj.chunks || [];
+      state.overallScore = proj.overallScore;
+
+      document.getElementById('project-title-input').value = proj.title;
+      document.getElementById('raw-text-input').value = state.rawText;
+      updateWordCount();
+
+      if (state.chunks.length > 0) {
+        document.getElementById('results-section').classList.remove('hidden');
+        document.getElementById('run-tier2-btn').disabled = false;
+        renderAllChunks();
+      } else {
+        document.getElementById('results-section').classList.add('hidden');
+      }
+      closeDrawer();
+    }
+
+    function resetNewProject() {
+      state.currentProjectId = null;
+      state.title = 'Untitled Analysis';
+      state.rawText = '';
+      state.chunks = [];
+      state.overallScore = null;
+      document.getElementById('project-title-input').value = 'Untitled Analysis';
+      document.getElementById('raw-text-input').value = '';
+      document.getElementById('results-section').classList.add('hidden');
+      document.getElementById('run-tier2-btn').disabled = true;
+      updateWordCount();
+      closeDrawer();
+    }
+
+    // ---------------------------------------------------------
+    // 8. Export PDF (jsPDF) & Copy
+    // ---------------------------------------------------------
+    function exportPDF() {
+      const { jsPDF } = window.jspdf;
+      const doc = new jsPDF();
+      const title = document.getElementById('project-title-input').value || 'AI Analysis Report';
+      const dateStr = new Date().toLocaleString();
+
+      doc.setFontSize(16);
+      doc.text(title, 14, 18);
+      doc.setFontSize(10);
+      doc.setTextColor(100);
+      doc.text(`Generated: ${dateStr}  |  Overall AI Score: ${state.overallScore ?? '--'}%`, 14, 25);
+
+      let y = 35;
+      doc.setFontSize(10);
+      state.chunks.forEach((chunk) => {
+        const pct = Math.round((chunk.activeScore ?? 0) * 100);
+        if (pct >= 90) doc.setTextColor(200, 30, 30);
+        else if (pct >= 70) doc.setTextColor(180, 120, 0);
+        else doc.setTextColor(30, 80, 200);
+
+        const lines = doc.splitTextToSize(`[${pct}% AI] ${chunk.text}`, 180);
+        if (y + lines.length * 5 > 280) {
+          doc.addPage();
+          y = 20;
+        }
+        doc.text(lines, 14, y);
+        y += lines.length * 5 + 3;
+      });
+
+      doc.save(`${title.replace(/[^a-z0-9]/gi, '_').toLowerCase()}_report.pdf`);
+      showToast('PDF report downloaded');
+    }
+
+    function copyText(text, label = 'Copied!') {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      showToast(label);
+    }
+
+    // ---------------------------------------------------------
+    // 9. UI Utilities & Event Listeners
+    // ---------------------------------------------------------
+    function escapeHtml(str) {
+      return str.replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+    }
+
+    function showToast(msg) {
+      const toast = document.getElementById('toast');
+      document.getElementById('toast-msg').textContent = msg;
+      toast.classList.remove('opacity-0', 'pointer-events-none', 'translate-y-[-8px]');
+      clearTimeout(window._toastTimer);
+      window._toastTimer = setTimeout(() => {
+        toast.classList.add('opacity-0', 'pointer-events-none', 'translate-y-[-8px]');
+      }, 2400);
+    }
+
+    function updateWordCount() {
+      const val = document.getElementById('raw-text-input').value;
+      const words = val.trim() ? val.trim().split(/\s+/).length : 0;
+      document.getElementById('char-word-count').textContent = `${words} words • ${val.length} chars`;
+    }
+
+    function switchTab(tab) {
+      const isRaw = tab === 'raw';
+      document.getElementById('panel-raw').classList.toggle('hidden', !isRaw);
+      document.getElementById('panel-upload').classList.toggle('hidden', isRaw);
+      document.getElementById('tab-raw').className = `flex-1 py-3 px-4 text-sm font-medium border-b-2 flex items-center justify-center gap-2 min-h-[44px] ${isRaw ? 'border-brand-600 text-brand-600 dark:text-brand-400' : 'border-transparent text-slate-500'}`;
+      document.getElementById('tab-upload').className = `flex-1 py-3 px-4 text-sm font-medium border-b-2 flex items-center justify-center gap-2 min-h-[44px] ${!isRaw ? 'border-brand-600 text-brand-600 dark:text-brand-400' : 'border-transparent text-slate-500'}`;
+    }
+
+    function openDrawer() {
+      document.getElementById('drawer').classList.remove('-translate-x-full');
+      document.getElementById('drawer-backdrop').classList.remove('hidden');
+    }
+
+    function closeDrawer() {
+      document.getElementById('drawer').classList.add('-translate-x-full');
+      document.getElementById('drawer-backdrop').classList.add('hidden');
+    }
+
+    function syncSimToggles(checked) {
+      state.simMode = checked;
+      document.getElementById('sim-mode-toggle').checked = checked;
+      document.getElementById('sim-mode-toggle-mobile').checked = checked;
+    }
+
+    // Bind Events
+    document.getElementById('open-drawer-btn').addEventListener('click', openDrawer);
+    document.getElementById('close-drawer-btn').addEventListener('click', closeDrawer);
+    document.getElementById('drawer-backdrop').addEventListener('click', closeDrawer);
+    document.getElementById('new-project-btn').addEventListener('click', resetNewProject);
+    document.getElementById('clear-cache-btn').addEventListener('click', clearModelCache);
+    document.getElementById('project-search').addEventListener('input', (e) => renderProjectsList(e.target.value));
+
+    document.getElementById('tab-raw').addEventListener('click', () => switchTab('raw'));
+    document.getElementById('tab-upload').addEventListener('click', () => switchTab('upload'));
+    document.getElementById('raw-text-input').addEventListener('input', updateWordCount);
+    document.getElementById('load-sample-btn').addEventListener('click', () => {
+      document.getElementById('raw-text-input').value = SAMPLE_TEXT;
+      updateWordCount();
+    });
+
+    document.getElementById('file-input').addEventListener('change', (e) => handleFileUpload(e.target.files[0]));
+    document.getElementById('run-tier1-btn').addEventListener('click', () => runAnalysis(1));
+    document.getElementById('run-tier2-btn').addEventListener('click', () => runAnalysis(2));
+
+    document.getElementById('pause-resume-btn').addEventListener('click', () => {
+      state.isPaused = !state.isPaused;
+      document.getElementById('pause-resume-btn').innerHTML = state.isPaused
+        ? `<i data-lucide="play" class="w-3.5 h-3.5"></i> Resume`
+        : `<i data-lucide="pause" class="w-3.5 h-3.5"></i> Pause`;
+      lucide.createIcons();
+    });
+    document.getElementById('stop-stream-btn').addEventListener('click', () => {
+      state.shouldStop = true;
+      state.isPaused = false;
+    });
+
+    document.getElementById('copy-raw-btn').addEventListener('click', () => copyText(document.getElementById('raw-text-input').value, 'Raw text copied!'));
+    document.getElementById('copy-results-btn').addEventListener('click', () => {
+      const report = state.chunks.map(c => `[${Math.round((c.activeScore ?? 0) * 100)}% AI] ${c.text}`).join('\n\n');
+      copyText(report, 'Report copied!');
+    });
+    document.getElementById('export-pdf-btn').addEventListener('click', exportPDF);
+    document.getElementById('close-popover-btn').addEventListener('click', () => document.getElementById('chunk-popover').classList.add('hidden'));
+
+    document.getElementById('sim-mode-toggle').addEventListener('change', (e) => syncSimToggles(e.target.checked));
+    document.getElementById('sim-mode-toggle-mobile').addEventListener('change', (e) => syncSimToggles(e.target.checked));
+
+    document.getElementById('theme-toggle-btn').addEventListener('click', () => {
+      document.documentElement.classList.toggle('dark');
+    });
+
+    // Boot
+    updateCacheBadge();
+    renderProjectsList();
+    updateWordCount();
+  </script>
+</body>
+</html>
